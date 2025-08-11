@@ -410,3 +410,137 @@
 (define-private (is-allowed-symbol (symbol (string-ascii 10)))
   (default-to false (map-get? allowed-symbols symbol))
 )
+
+;; PRINCIPAL ADDRESS VALIDATION
+(define-private (is-valid-principal (address principal))
+  (and
+    (not (is-eq address (as-contract tx-sender)))
+    (not (is-eq address .base))
+    (not (is-eq address tx-sender))
+    true
+  )
+)
+
+;; TRADING SYMBOL VALIDATION
+(define-private (is-valid-symbol (symbol (string-ascii 10)))
+  (and
+    (not (is-eq symbol ""))
+    (not (is-eq symbol " "))
+    (>= (len symbol) u2)
+  )
+)
+
+;; CRITICAL TOKEN PROTECTION
+(define-private (is-critical-token (token principal))
+  (or
+    (is-eq token .wrapped-btc)
+    (is-eq token .wrapped-stx)
+  )
+)
+
+;; CRITICAL SYMBOL PROTECTION
+(define-private (is-critical-symbol (symbol (string-ascii 10)))
+  (or
+    (is-eq symbol "BTC-USD")
+    (is-eq symbol "STX-USD")
+  )
+)
+
+;; PUBLIC READ-ONLY QUERY FUNCTIONS
+
+;; OPTION CONTRACT DETAILS RETRIEVAL
+(define-read-only (get-option (option-id uint))
+  (map-get? options option-id)
+)
+
+;; USER PORTFOLIO INFORMATION QUERY
+(define-read-only (get-user-position (user principal))
+  (map-get? user-positions user)
+)
+
+;; PROTOCOL FEE RATE QUERY
+(define-read-only (get-protocol-fee-rate)
+  (var-get protocol-fee-rate)
+)
+
+;; ADMINISTRATIVE & GOVERNANCE FUNCTIONS
+
+;; PROTOCOL FEE RATE MANAGEMENT
+;; Allows contract owner to adjust protocol fee structure
+(define-public (set-protocol-fee-rate (new-rate uint))
+  (begin
+    (asserts! (is-eq tx-sender (var-get contract-owner)) ERR-NOT-AUTHORIZED)
+    (asserts! (<= new-rate u1000) ERR-INVALID-PREMIUM) ;; Maximum 10% fee cap
+    (var-set protocol-fee-rate new-rate)
+    (ok true)
+  )
+)
+
+;; ORACLE PRICE FEED MANAGEMENT
+;; Updates market price feeds from authorized oracle sources
+(define-public (update-price-feed
+    (symbol (string-ascii 10))
+    (price uint)
+    (timestamp uint)
+  )
+  (begin
+    (asserts! (is-eq tx-sender (var-get contract-owner)) ERR-NOT-AUTHORIZED)
+    (asserts! (is-allowed-symbol symbol) ERR-INVALID-SYMBOL)
+    (asserts! (>= timestamp stacks-block-height) ERR-INVALID-TIMESTAMP)
+    (asserts! (> price u0) ERR-INVALID-STRIKE-PRICE)
+
+    (map-set price-feeds symbol {
+      price: price,
+      timestamp: timestamp,
+      source: tx-sender,
+    })
+    (ok true)
+  )
+)
+
+;; TOKEN WHITELIST MANAGEMENT
+;; Controls which tokens are approved for options trading
+(define-public (set-approved-token
+    (token principal)
+    (approved bool)
+  )
+  (begin
+    (asserts! (is-eq tx-sender (var-get contract-owner)) ERR-NOT-AUTHORIZED)
+    (asserts! (is-valid-principal token) ERR-INVALID-ADDRESS)
+    (asserts! (not (is-eq token .base)) ERR-INVALID-TOKEN)
+
+    ;; Critical Token Protection Mechanism
+    (asserts! (or
+      approved
+      (not (is-critical-token token))
+    )
+      ERR-NOT-AUTHORIZED
+    )
+
+    (map-set approved-tokens token approved)
+    (ok true)
+  )
+)
+
+;; TRADING SYMBOL WHITELIST MANAGEMENT
+;; Controls which trading symbols are authorized for price feeds
+(define-public (set-allowed-symbol
+    (symbol (string-ascii 10))
+    (allowed bool)
+  )
+  (begin
+    (asserts! (is-eq tx-sender (var-get contract-owner)) ERR-NOT-AUTHORIZED)
+    (asserts! (is-valid-symbol symbol) ERR-EMPTY-SYMBOL)
+
+    ;; Critical Symbol Protection Mechanism
+    (asserts! (or
+      allowed
+      (not (is-critical-symbol symbol))
+    )
+      ERR-NOT-AUTHORIZED
+    )
+
+    (map-set allowed-symbols symbol allowed)
+    (ok true)
+  )
+)
