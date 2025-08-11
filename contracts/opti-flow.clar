@@ -99,3 +99,113 @@
     state: (string-ascii 9), ;; "ACTIVE" or "EXERCISED" status
   }
 )
+
+;; User Portfolio & Position Management System
+(define-map user-positions
+  principal
+  {
+    written-options: (list 10 uint), ;; Created option contracts
+    held-options: (list 10 uint), ;; Purchased option contracts
+    total-collateral-locked: uint, ;; Total locked collateral
+  }
+)
+
+;; Token Security Whitelist Registry
+(define-map approved-tokens
+  principal
+  bool
+)
+
+;; Oracle Price Feed Management System
+(define-map price-feeds
+  (string-ascii 10)
+  {
+    price: uint, ;; Current market price
+    timestamp: uint, ;; Price update timestamp
+    source: principal, ;; Oracle source address
+  }
+)
+
+;; Trading Symbol Authorization Registry
+(define-map allowed-symbols
+  (string-ascii 10)
+  bool
+)
+
+;; PROTOCOL STATE VARIABLES
+
+;; Sequential Option Contract Identifier
+(define-data-var next-option-id uint u1)
+
+;; Protocol Governance & Configuration
+(define-data-var contract-owner principal tx-sender)
+(define-data-var protocol-fee-rate uint u100) ;; 1% = 100 basis points
+
+;; CORE TRADING FUNCTIONS
+
+;; CREATE NEW OPTION CONTRACT
+;; Enables users to write (create) new option contracts with specified parameters
+(define-public (write-option
+    (token <sip-010-trait>)
+    (collateral-amount uint)
+    (strike-price uint)
+    (premium uint)
+    (expiry uint)
+    (option-type (string-ascii 4))
+  )
+  (let (
+      (option-id (var-get next-option-id))
+      (current-time stacks-block-height)
+      (token-principal (contract-of token))
+    )
+    ;; Comprehensive Input Validation Suite
+    (asserts! (is-approved-token token-principal) ERR-INVALID-TOKEN)
+    (asserts! (> expiry current-time) ERR-INVALID-EXPIRY)
+    (asserts! (> strike-price u0) ERR-INVALID-STRIKE-PRICE)
+    (asserts! (> premium u0) ERR-INVALID-PREMIUM)
+    (asserts!
+      (check-collateral-requirement collateral-amount strike-price option-type)
+      ERR-INSUFFICIENT-COLLATERAL
+    )
+
+    ;; Secure Collateral Lock Mechanism
+    (try! (contract-call? token transfer collateral-amount tx-sender
+      (as-contract tx-sender) none
+    ))
+
+    ;; Create & Store Option Contract Record
+    (map-set options option-id {
+      writer: tx-sender,
+      holder: none,
+      collateral-amount: collateral-amount,
+      strike-price: strike-price,
+      premium: premium,
+      expiry: expiry,
+      is-exercised: false,
+      option-type: option-type,
+      state: "ACTIVE",
+    })
+
+    ;; Update Writer's Portfolio Tracking
+    (let ((current-position (default-to {
+        written-options: (list),
+        held-options: (list),
+        total-collateral-locked: u0,
+      }
+        (map-get? user-positions tx-sender)
+      )))
+      (map-set user-positions tx-sender
+        (merge current-position {
+          written-options: (unwrap-panic (as-max-len? (append (get written-options current-position) option-id)
+            u10
+          )),
+          total-collateral-locked: (+ (get total-collateral-locked current-position) collateral-amount),
+        })
+      )
+    )
+
+    ;; Increment Global Option Counter
+    (var-set next-option-id (+ option-id u1))
+    (ok option-id)
+  )
+)
